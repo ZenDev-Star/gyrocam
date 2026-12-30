@@ -1,0 +1,75 @@
+<!doctype html><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Gyro Freecam</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#000;color:#fff;font:14px sans-serif;touch-action:none;user-select:none;-webkit-user-select:none}
+video{position:fixed;inset:0;width:100%;height:100%;object-fit:cover}
+.p{position:fixed}button,input#code{background:#222c;color:#fff;border:0;border-radius:18px;padding:9px 14px}
+button.on{background:#fc3;color:#000}
+#stick{left:20px;bottom:40px;width:120px;height:120px;border-radius:50%;background:#0008}
+#knob{position:absolute;left:40px;top:40px;width:40px;height:40px;border-radius:50%;background:#fff}
+</style>
+<video id="v" autoplay playsinline muted></video>
+<div class="p" style="top:calc(8px + env(safe-area-inset-top));left:8px;right:8px">
+<input id="code" inputmode="numeric" placeholder="code" size="6">
+<button id="connect">CONNECT</button> <button id="center">CENTER</button> <button id="roll" class="on">ROLL</button> <button id="shake">SHAKE</button>
+<div>Speed <input id="speed" type="range" min="1" max="60" value="10"> Zoom <input id="fov" type="range" min="20" max="100" value="70"> <span id="s"></span></div></div>
+<div id="stick" class="p"><div id="knob"></div></div>
+<button id="up" class="p" style="left:155px;bottom:105px">UP</button>
+<button id="down" class="p" style="left:155px;bottom:55px">DOWN</button>
+<script>
+let ws, pc, q = [0,0,0,1], yaw0 = 0, mx = 0, mz = 0, my = 0, roll = true, shake = false;
+const R = Math.PI/180;
+const mul = (a,b) => [
+  a[3]*b[0]+a[0]*b[3]+a[1]*b[2]-a[2]*b[1],
+  a[3]*b[1]-a[0]*b[2]+a[1]*b[3]+a[2]*b[0],
+  a[3]*b[2]+a[0]*b[1]-a[1]*b[0]+a[2]*b[3],
+  a[3]*b[3]-a[0]*b[0]-a[1]*b[1]-a[2]*b[2]];
+const axis = (i,t) => { const r=[0,0,0,Math.cos(t/2)]; r[i]=Math.sin(t/2); return r; };
+const yawOf = ([x,y,z,w]) => Math.atan2(2*(x*z+w*y), 1-2*(x*x+y*y));
+function orient(e) {
+  if (e.alpha === null) return;
+  const screenA = (screen.orientation ? screen.orientation.angle : window.orientation) || 0;
+  q = [axis(1,e.alpha*R), axis(0,e.beta*R), axis(2,-e.gamma*R), axis(0,-Math.PI/2), axis(2,-screenA*R)].reduce(mul);
+}
+connect.onclick = async () => {
+  if (window.DeviceOrientationEvent && DeviceOrientationEvent.requestPermission) {
+    if (await DeviceOrientationEvent.requestPermission() !== 'granted') return s.textContent = 'motion blocked';
+  }
+  addEventListener('deviceorientation', orient);
+  if (ws) ws.close();
+  ws = new WebSocket(location.origin.replace('http','ws'));
+  ws.onopen = () => { ws.send(JSON.stringify({join:code.value.trim(), role:'phone'})); ws.send('{"ready":true}'); s.textContent = 'connected'; };
+  ws.onclose = () => s.textContent = 'disconnected';
+  ws.onmessage = async e => {
+    const m = JSON.parse(e.data);
+    if (m.sdp) {
+      if (pc) pc.close();
+      pc = new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'}]});
+      pc.ontrack = ev => v.srcObject = ev.streams[0];
+      pc.onicecandidate = ev => ev.candidate && ws.send(JSON.stringify({ice:ev.candidate}));
+      await pc.setRemoteDescription(m.sdp);
+      await pc.setLocalDescription(await pc.createAnswer());
+      ws.send(JSON.stringify({sdp:pc.localDescription}));
+    } else if (m.ice && pc) await pc.addIceCandidate(m.ice);
+  };
+};
+center.onclick = () => yaw0 = yawOf(q);
+document.getElementById('roll').onclick = e => e.target.classList.toggle('on', roll = !roll);
+document.getElementById('shake').onclick = e => e.target.classList.toggle('on', shake = !shake);
+function move(e) {
+  const b = stick.getBoundingClientRect();
+  let x = (e.clientX-b.left-60)/50, y = (e.clientY-b.top-60)/50, l = Math.hypot(x,y);
+  if (l > 1) { x/=l; y/=l; }
+  mx = x; mz = y; knob.style.transform = `translate(${x*40}px,${y*40}px)`;
+}
+stick.onpointerdown = e => { stick.setPointerCapture(e.pointerId); move(e); };
+stick.onpointermove = e => stick.hasPointerCapture(e.pointerId) && move(e);
+stick.onpointerup = stick.onpointercancel = () => { mx = mz = 0; knob.style.transform = ''; };
+for (const [el,d] of [[up,1],[down,-1]]) {
+  el.onpointerdown = () => my = d;
+  el.onpointerup = el.onpointercancel = el.onpointerleave = () => my = 0;
+}
+setInterval(() => ws && ws.readyState === 1 && ws.send(JSON.stringify({state:{
+  q: mul(axis(1,-yaw0), q), m:[mx,my,mz], speed:+speed.value, fov:+fov.value, roll, shake }})), 33);
+</script>
